@@ -83,6 +83,7 @@ public static class AppCompositionRoot
         if (UiDesignMode.IsActive()) return;
 
         System.Windows.Forms.Application.ApplicationExit += (_, _) => TclsLoginLauncher.Cancel();
+        System.Windows.Forms.Application.ApplicationExit += (_, _) => SGuardTuner.Dispose();
         System.Windows.Forms.Application.ApplicationExit += (_, _) => RankBorderLoading.Dispose();
         System.Windows.Forms.Application.ApplicationExit += (_, _) => (CslolSkins as IDisposable)?.Dispose();
         System.Windows.Forms.Application.ApplicationExit += (_, _) => SkinIntentAutoApply.Dispose();
@@ -234,8 +235,14 @@ public static class AppCompositionRoot
 
     public static LcuQuickShoutService QuickShoutService { get; } = new(LcuRequestSender);
 
-    /// <summary>本地客户端扫描与启动服务。</summary>
-    public static IGameClientLauncher GameClientLauncher => TclsLoginLauncher;
+    /// <summary>启动 LOL 后持续校正 ACE SGuard 进程的优先级与 CPU 相关性。</summary>
+    public static ISGuardTuningService SGuardTuner { get; } = new SGuardTuningService();
+
+    private static readonly Lazy<IGameClientLauncher> SGuardAwareGameClientLauncher = new(() =>
+        new SGuardTuningGameClientLauncher(TclsLoginLauncher, SGuardTuner, () => ApplicationSettingsStore.Load()));
+
+    /// <summary>本地客户端扫描与启动服务；启动成功后自动启用 SGuard 调优。</summary>
+    public static IGameClientLauncher GameClientLauncher => SGuardAwareGameClientLauncher.Value;
 
     /// <summary>发布版本查询服务。</summary>
     public static IUpdateReleaseService UpdateReleaseService { get; } = new ServerUpdateReleaseService();

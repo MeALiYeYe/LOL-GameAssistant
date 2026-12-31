@@ -285,6 +285,7 @@ namespace LOL_GameAssistant.BaseViewForm
             _config.Normalize();
             _clientPath.Text = _gameClientLauncher.NormalizeConfiguredDirectory(_config.GameClientPath);
             _autoLaunchClient.Checked = _config.AutoLaunchGameClient;
+            SyncSGuardControls();
             _tclsAutoLogin.Checked = _config.TclsAutoLoginEnabled;
             RefreshTclsAccounts(_config.TclsSelectedAccountId);
             _opacity.Value = _config.WindowOpacityPercent;

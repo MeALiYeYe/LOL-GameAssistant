@@ -67,6 +67,12 @@ public sealed class AssistantSettings
     public string SkinPreviousHotkey { get; set; } = "Ctrl+Alt+Left";
     public string SkinNextHotkey { get; set; } = "Ctrl+Alt+Right";
     public string GameClientPath { get; set; } = "";
+    /// <summary>启动 LOL 后应用到 SGuard 进程的优先级；默认「低」，与 SGuard-Tune 一致。</summary>
+    public SGuardPriorityLevel SGuardPriority { get; set; } = SGuardPriorityLevel.Idle;
+    /// <summary>SGuard 的 CPU 相关性范围：所有核心、部分核心或单个核心。</summary>
+    public SGuardAffinityMode SGuardAffinityMode { get; set; } = SGuardAffinityMode.SingleCore;
+    /// <summary>SGuard 的 CPU 相关性掩码，第 n 位代表 CPU n；全部核心模式固定为 0，默认仅 CPU 3。</summary>
+    public ulong SGuardCpuAffinityMask { get; set; } = SGuardCpuMask.DefaultCoreMask;
     public int WindowOpacityPercent { get; set; } = 100;
     public string HoldToTopHotkey { get; set; } = "Oem3";
     public bool BattleOverlayEnabled { get; set; } = true;
@@ -198,6 +204,9 @@ public sealed class AssistantSettings
         HonorStrategy = HonorStrategy is "friends" or "manual" ? HonorStrategy : "random";
         LanguageMode = LanguageMode is "en-US" or "zh-TW" ? LanguageMode : "zh-CN";
         GameClientPath ??= "";
+        if (!Enum.IsDefined(SGuardPriority)) SGuardPriority = SGuardPriorityLevel.Idle;
+        if (!Enum.IsDefined(SGuardAffinityMode)) SGuardAffinityMode = SGuardAffinityMode.SingleCore;
+        SGuardCpuAffinityMask = SGuardCpuMask.NormalizeMask(SGuardAffinityMode, SGuardCpuAffinityMask);
         RememberedHeroSkins ??= new();
         if (!Enum.IsDefined(SkinCoreMode)) SkinCoreMode = LOL_GameAssistant.Domain.Skins.SkinCoreMode.Classic;
         // Value 2 was the resource-package engine. Upgrades leave skin switching off.

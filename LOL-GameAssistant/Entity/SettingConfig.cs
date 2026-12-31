@@ -90,6 +90,20 @@ namespace LOL_GameAssistant.Entity
         [JsonProperty("gameClientPath")]
         public string GameClientPath { get; set; } = "";
 
+        /// <summary>启动 LOL 后应用到 SGuard 进程的优先级；默认「低」。</summary>
+        [JsonProperty("sguardPriority")]
+        public LOL_GameAssistant.Domain.Settings.SGuardPriorityLevel SGuardPriority { get; set; } =
+            LOL_GameAssistant.Domain.Settings.SGuardPriorityLevel.Idle;
+
+        /// <summary>SGuard 的 CPU 相关性范围：所有核心、部分核心或单个核心。</summary>
+        [JsonProperty("sguardAffinityMode")]
+        public LOL_GameAssistant.Domain.Settings.SGuardAffinityMode SGuardAffinityMode { get; set; } =
+            LOL_GameAssistant.Domain.Settings.SGuardAffinityMode.SingleCore;
+
+        /// <summary>SGuard 的 CPU 相关性掩码，第 n 位代表 CPU n；全部核心模式固定为 0，默认仅 CPU 3。</summary>
+        [JsonProperty("sguardCpuAffinityMask")]
+        public ulong SGuardCpuAffinityMask { get; set; } = LOL_GameAssistant.Domain.Settings.SGuardCpuMask.DefaultCoreMask;
+
         /// <summary>助手主窗口透明度，范围 40-100。</summary>
         [JsonProperty("windowOpacityPercent")]
         public int WindowOpacityPercent { get; set; } = 100;
@@ -349,6 +363,9 @@ namespace LOL_GameAssistant.Entity
             if (LOL_GameAssistant.Domain.Skins.RankBorderPresets.IsValid(PreferredRankBorderId))
                 PreferredRankBorderProfile = LOL_GameAssistant.Domain.Skins.RankBorderPresets.Profile;
             Ai ??= new AiSettings();
+            if (!Enum.IsDefined(SGuardPriority)) SGuardPriority = LOL_GameAssistant.Domain.Settings.SGuardPriorityLevel.Idle;
+            if (!Enum.IsDefined(SGuardAffinityMode)) SGuardAffinityMode = LOL_GameAssistant.Domain.Settings.SGuardAffinityMode.SingleCore;
+            SGuardCpuAffinityMask = LOL_GameAssistant.Domain.Settings.SGuardCpuMask.NormalizeMask(SGuardAffinityMode, SGuardCpuAffinityMask);
             ChampSelectBenchDock = BenchDock.Normalize(ChampSelectBenchDock);
             ChampSelectBenchDockOffset = BenchDock.NormalizeOffset(ChampSelectBenchDockOffset);
             ThemeMode = ThemeMode is "Light" or "Dark" or "System" ? ThemeMode : "System";

@@ -1,4 +1,5 @@
 ﻿using LOL_GameAssistant.Domain.LeagueClient;
+using LOL_GameAssistant.Domain.Settings;
 using LOL_GameAssistant.Helper;
 using Microsoft.Win32;
 
@@ -18,20 +19,29 @@ namespace LOL_GameAssistant.BaseViewForm
             var pathPanel = InputWithAction(_clientPath, browse);
 
             _launchClientButton.Click += async (_, _) => await StartLeagueClientFromSettingsAsync();
+            EnsureSGuardControlsInitialized();
+            SyncSGuardControls();
+            int cpuCount = SGuardCpuMask.LogicalProcessorCount;
 
             AddSegmentRow(layout, 0, "安装文件夹：", pathPanel,
                 "留空时，打开助手会自动检测并保存 LOL 安装目录。未找到或需要切换安装时，可手动选择文件夹。");
             AddSegmentRow(layout, 1, "自动启动：", _autoLaunchClient,
                 "开启后，每次启动助手时尝试启动 LOL 客户端；国服可能需要先在 Riot/WeGame 启动器登录。只在助手启动时执行一次，保存设置不会重复拉起客户端。");
-            AddSegmentRow(layout, 2, "操作：", _launchClientButton,
-                "按上面的安装目录立即启动客户端，并等待 LCU 连接；成功后会把实际路径写回上面的输入框。");
-            AddSegmentRow(layout, 3, "状态：", _clientStatus,
+            AddSegmentRow(layout, 2, "SGuard 优先级：", _sguardPriority,
+                "启动 LOL 后，持续把 ACE 反作弊组件 SGuard（SGuard64 / SGuard64Svc64 / SGuardSvc64）的优先级校正为所选值：实时、高、高于正常、正常、低于正常、低。通常建议选“低”；“实时/高”可能抢占游戏线程，请谨慎使用。");
+            AddSegmentRow(layout, 3, "CPU 相关性：", _sguardAffinityMode,
+                $"读取本机 {cpuCount} 个逻辑处理器后，可让 SGuard 在全部核心、部分核心或单个核心上运行；启动 LOL 后由后台守护每 2 秒巡检并自动重新应用。修改 ACE 进程设置存在被判定为篡改的风险，若出现“安全组件运行异常”请改回“正常 + 所有核心”。");
+            AddSegmentRow(layout, 4, "CPU 核心：", _sguardCoresPanel,
+                "勾选允许 SGuard 运行的逻辑 CPU（CPU 0 起，对应任务管理器中的 CPU 编号）。“所有核心”会勾选并锁定全部核心；“部分核心”可多选，但至少保留一个；“单个核心”只能选一个。");
+            AddSegmentRow(layout, 5, "操作：", _launchClientButton,
+                "按上面的安装目录立即启动客户端，并等待 LCU 连接；启动成功后按上面的 SGuard 优先级与 CPU 相关性进行调优。");
+            AddSegmentRow(layout, 6, "状态：", _clientStatus,
                 "上一次启动与连接的结果。");
-            AddSegmentRow(layout, 4, "TCLS 账号：", CreateTclsAccountRow());
-            AddSegmentRow(layout, 5, "自动登录：", _tclsAutoLogin);
-            AddSectionHeader(layout, 6, "应用启动与本地数据");
-            AddSegmentRow(layout, 7, "开机自启：", swi_startup);
-            AddSegmentRow(layout, 8, "本地缓存：", label_cache_status);
+            AddSegmentRow(layout, 7, "TCLS 账号：", CreateTclsAccountRow());
+            AddSegmentRow(layout, 8, "自动登录：", _tclsAutoLogin);
+            AddSectionHeader(layout, 9, "应用启动与本地数据");
+            AddSegmentRow(layout, 10, "开机自启：", swi_startup);
+            AddSegmentRow(layout, 11, "本地缓存：", label_cache_status);
             layout.ResumeLayout(true);
             return panel;
         }
