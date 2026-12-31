@@ -1,0 +1,88 @@
+name: Release Build
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-build
+  cancel-in-progress: false
+
+jobs:
+  build-release:
+    runs-on: windows-latest
+    env:
+      DOTNET_NOLOGO: "1"
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup .NET SDK from global.json
+        uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+
+      - name: Show .NET SDK info
+        shell: pwsh
+        run: dotnet --info
+
+      - name: Build native updater
+        shell: pwsh
+        run: ./native/Updater/build.ps1 -Runtime win-x64
+
+      - name: Publish portable package
+        shell: pwsh
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP 'release-out'
+          if (Test-Path -LiteralPath $out) { Remove-Item -LiteralPath $out -Recurse -Force }
+          New-Item -ItemType Directory -Path $out -Force | Out-Null
+          ./tools/publishing/publish-update.ps1 -Runtime win-x64 -FlatOutput -OutputDirectory $out
+          Get-ChildItem -LiteralPath $out | Select-Object Name, Length
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-win-x64
+          path: |
+            ${{ runner.temp }}/release-out/LOL-GameAssistant-win-x64.zip
+            ${{ runner.temp }}/release-out/update-win-x64.json
+          if-no-files-found: error
+
+      - name: Create GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          [xml]$props = Get-Content -LiteralPath 'build/Version.props' -Raw
+          $version = [string]$props.Project.PropertyGroup.SoftwareVersion
+          $tag = "v$version"
+          $out = Join-Path $env:RUNNER_TEMP 'release-out'
+          $assets = @(
+            (Join-Path $out 'LOL-GameAssistant-win-x64.zip'),
+            (Join-Path $out 'update-win-x64.json')
+          )
+          foreach ($asset in $assets) {
+            if (-not (Test-Path -LiteralPath $asset)) { throw "Missing release asset: $asset" }
+          }
+          $notesFile = "build/release-notes/$version.txt"
+          if (Test-Path -LiteralPath $notesFile) {
+            $notes = [IO.File]::ReadAllText((Resolve-Path -LiteralPath $notesFile).Path, [Text.Encoding]::UTF8).Trim()
+          } else {
+            $notes = "Release $version"
+          }
+          $existing = gh release view $tag --json tagName 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag @assets --clobber
+          } else {
+            gh release create $tag @assets --title "v$version" --notes $notes --target $env:GITHUB_SHA
+          }
+          if ($LASTEXITCODE -ne 0) { throw "gh release failed with exit code $LASTEXITCODE" }
