@@ -1,3 +1,4 @@
+using LOL_GameAssistant.Bootstrap;
 using LOL_GameAssistant.Domain.Settings;
 using LOL_GameAssistant.Helper;
 
@@ -140,6 +141,8 @@ public partial class SettingForm
         if (_config.SGuardPriority == priority) return;
         if (!PersistValue(settings => settings.SGuardPriority = priority))
             SyncSGuardControls();
+        else
+            AppCompositionRoot.RefreshSGuardTuning();
     }
 
     private void OnSGuardAffinityModeChanged()
@@ -211,11 +214,14 @@ public partial class SettingForm
     {
         mask = SGuardCpuMask.NormalizeMask(mode, mask, SGuardCpuMask.LogicalProcessorCount);
         if (_config.SGuardAffinityMode != mode || _config.SGuardCpuAffinityMask != mask)
-            PersistValue(settings =>
+        {
+            if (PersistValue(settings =>
             {
                 settings.SGuardAffinityMode = mode;
                 settings.SGuardCpuAffinityMask = mask;
-            });
+            }))
+                AppCompositionRoot.RefreshSGuardTuning();
+        }
         SyncSGuardControls();
     }
 }

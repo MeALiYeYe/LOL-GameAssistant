@@ -84,6 +84,7 @@ public static class AppCompositionRoot
 
         System.Windows.Forms.Application.ApplicationExit += (_, _) => TclsLoginLauncher.Cancel();
         System.Windows.Forms.Application.ApplicationExit += (_, _) => SGuardTuner.Dispose();
+        StartSGuardTuning();
         System.Windows.Forms.Application.ApplicationExit += (_, _) => RankBorderLoading.Dispose();
         System.Windows.Forms.Application.ApplicationExit += (_, _) => (CslolSkins as IDisposable)?.Dispose();
         System.Windows.Forms.Application.ApplicationExit += (_, _) => SkinIntentAutoApply.Dispose();
@@ -237,6 +238,36 @@ public static class AppCompositionRoot
 
     /// <summary>启动 LOL 后持续校正 ACE SGuard 进程的优先级与 CPU 相关性。</summary>
     public static ISGuardTuningService SGuardTuner { get; } = new SGuardTuningService();
+
+    /// <summary>助手启动时即启用 SGuard 后台守护，任意入口启动客户端或手工启动客户端都能应用设置。</summary>
+    private static void StartSGuardTuning()
+    {
+        try
+        {
+            var settings = ApplicationSettingsStore.Load();
+            SGuardTuner.Start(settings.SGuardPriority, settings.SGuardAffinityMode, settings.SGuardCpuAffinityMask);
+        }
+        catch (Exception error)
+        {
+            SGuardTuneLog.WriteException(error);
+            RuntimeDiagnostics.WriteException(error);
+        }
+    }
+
+    /// <summary>设置页修改优先级或 CPU 相关性后，立即按最新设置刷新 SGuard 守护。</summary>
+    public static void RefreshSGuardTuning()
+    {
+        try
+        {
+            var settings = ApplicationSettingsStore.Load();
+            SGuardTuner.Start(settings.SGuardPriority, settings.SGuardAffinityMode, settings.SGuardCpuAffinityMask);
+        }
+        catch (Exception error)
+        {
+            SGuardTuneLog.WriteException(error);
+            RuntimeDiagnostics.WriteException(error);
+        }
+    }
 
     private static readonly Lazy<IGameClientLauncher> SGuardAwareGameClientLauncher = new(() =>
         new SGuardTuningGameClientLauncher(TclsLoginLauncher, SGuardTuner, () => ApplicationSettingsStore.Load()));

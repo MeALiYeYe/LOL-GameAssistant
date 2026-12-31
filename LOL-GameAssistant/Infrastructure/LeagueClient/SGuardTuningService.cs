@@ -4,13 +4,15 @@ using LOL_GameAssistant.Helper;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Text;
 
 namespace LOL_GameAssistant.Infrastructure.LeagueClient;
 
 /// <summary>
 /// SGuard-Tune 的进程内实现：助手本身以管理员权限运行，可直接启用 SeDebugPrivilege，
-/// 在启动 LOL 后每 2 秒巡检 ACE 的 SGuard 进程（SGuard64 / SGuard64Svc64 / SGuardSvc64），
-/// 把优先级与 CPU 相关性持续校正为设置值。
+/// 常驻巡检 ACE 的 SGuard 进程（SGuard64 / SGuard64Svc64 / SGuardSvc64），
+/// 把优先级与 CPU 相关性持续校正为设置值。守护在助手运行期间始终存活，
+/// 无论客户端从设置页、首页还是外部启动，SGuard 出现后都会自动应用并在被重置后重新校正。
 /// </summary>
 public sealed class SGuardTuningService : ISGuardTuningService
 {
@@ -32,8 +34,6 @@ public sealed class SGuardTuningService : ISGuardTuningService
     private const int ErrorNotAllAssigned = 1300;
 
     private static readonly string[] TargetProcessNames = ["SGuard64", "SGuard64Svc64", "SGuardSvc64"];
-    private static readonly string[] ClientProcessNames =
-        ["LeagueClient", "LeagueClientUx", "League of Legends", "RiotClientServices", "startup_runner"];
 
     private readonly object _sync = new();
     private CancellationTokenSource? _cancellation;
@@ -82,20 +82,24 @@ public sealed class SGuardTuningService : ISGuardTuningService
     private static async Task WatchAsync(SGuardPriorityLevel priority, SGuardAffinityMode mode, ulong configuredMask,
         CancellationToken token)
     {
+        SGuardTuneLog.Write($"守护启动：优先级 {DescribePriority(priority)}，模式 {mode}，配置掩码 0x{configuredMask:X}");
         try
         {
             EnablePrivilege("SeDebugPrivilege");
             EnablePrivilege("SeIncreaseBasePriorityPrivilege");
 
             uint priorityClass = ToPriorityClass(priority);
-            ulong targetMask = ResolveAffinityMask(mode, configuredMask, ReadSystemAffinityMask());
-            RuntimeDiagnostics.Report("SGuard 调优", "守护中",
-                $"启动 LOL 后持续校正 SGuard：优先级 {DescribePriority(priority)}，相关性 {DescribeMask(targetMask)}");
+            ulong systemMask = ReadSystemAffinityMask();
+            ulong targetMask = ResolveAffinityMask(mode, configuredMask, systemMask);
+            string summary = $"优先级 {DescribePriority(priority)}，相关性 {DescribeMask(targetMask)}";
+            SGuardTuneLog.Write(
+                $"守护参数：{summary}；系统掩码 0x{systemMask:X}，逻辑处理器 {SGuardCpuMask.LogicalProcessorCount}，" +
+                $"管理员={AdminPermissionHelper.IsRunningAsAdministrator()}，助手 PID {Environment.ProcessId}");
+            RuntimeDiagnostics.Report("SGuard 调优", "守护中", $"启动 LOL 后持续校正 SGuard：{summary}");
 
             var confirmed = new HashSet<int>();
             var failures = new Dictionary<int, int>();
-            DateTime? noTargetSince = null;
-            bool sawTarget = false;
+            bool waitingLogged = false;
 
             while (!token.IsCancellationRequested)
             {
@@ -104,8 +108,7 @@ public sealed class SGuardTuningService : ISGuardTuningService
                 {
                     if (targets.Length > 0)
                     {
-                        sawTarget = true;
-                        noTargetSince = null;
+                        waitingLogged = false;
                         var alive = new HashSet<int>();
                         foreach (Process process in targets)
                         {
@@ -118,23 +121,11 @@ public sealed class SGuardTuningService : ISGuardTuningService
                         RemoveExited(confirmed, alive);
                         RemoveExited(failures, alive);
                     }
-                    else
+                    else if (!waitingLogged)
                     {
-                        noTargetSince ??= DateTime.UtcNow;
-                        double goneSeconds = (DateTime.UtcNow - noTargetSince.Value).TotalSeconds;
-                        if (!IsAnyProcessRunning(ClientProcessNames))
-                        {
-                            if (!sawTarget && goneSeconds > 60)
-                            {
-                                RuntimeDiagnostics.Report("SGuard 调优", "已结束", "未检测到 SGuard 进程，且 LOL 客户端已退出。");
-                                break;
-                            }
-                            if (sawTarget && goneSeconds > 120)
-                            {
-                                RuntimeDiagnostics.Report("SGuard 调优", "已结束", "SGuard 进程与 LOL 客户端均已退出。");
-                                break;
-                            }
-                        }
+                        waitingLogged = true;
+                        SGuardTuneLog.Write("未发现 SGuard 进程，后台等待中（助手运行期间会一直等待）。");
+                        RuntimeDiagnostics.Report("SGuard 调优", "等待中", "后台守护已启用，SGuard 进程出现后会自动应用优先级与 CPU 相关性。");
                     }
                 }
                 finally
@@ -145,10 +136,12 @@ public sealed class SGuardTuningService : ISGuardTuningService
                 try { await Task.Delay(PollIntervalMilliseconds, token).ConfigureAwait(false); }
                 catch (OperationCanceledException) { break; }
             }
+            SGuardTuneLog.Write("守护已停止。");
         }
-        catch (OperationCanceledException) { }
+        catch (OperationCanceledException) { SGuardTuneLog.Write("守护已取消。"); }
         catch (Exception error)
         {
+            SGuardTuneLog.WriteException(error);
             RuntimeDiagnostics.WriteException(error);
             RuntimeDiagnostics.Report("SGuard 调优", "已停止", error.Message);
         }
@@ -164,8 +157,9 @@ public sealed class SGuardTuningService : ISGuardTuningService
             failures.Remove(pid);
             if (confirmed.Add(pid))
             {
-                RuntimeDiagnostics.Report("SGuard 调优", "已确认",
-                    $"{processName}(PID {pid}) 已是 优先级 {DescribePriority(priority)}，相关性 {DescribeMask(currentMask)}");
+                string detail = $"{processName}(PID {pid}) 已是 优先级 {DescribePriority(priority)}，相关性 {DescribeMask(currentMask)}";
+                SGuardTuneLog.Write($"已确认：{detail}");
+                RuntimeDiagnostics.Report("SGuard 调优", "已确认", detail);
             }
             return;
         }
@@ -178,6 +172,7 @@ public sealed class SGuardTuningService : ISGuardTuningService
             string detail = state == "已设置"
                 ? $"{processName}(PID {pid})：优先级 {DescribePriority(priority)}，相关性 {DescribeMask(targetMask)}"
                 : $"{processName}(PID {pid}) 的设置被重置，已恢复为 优先级 {DescribePriority(priority)}，相关性 {DescribeMask(targetMask)}";
+            SGuardTuneLog.Write($"{state}：{detail}");
             RuntimeDiagnostics.Report("SGuard 调优", state, detail);
             return;
         }
@@ -188,9 +183,10 @@ public sealed class SGuardTuningService : ISGuardTuningService
         failures[pid] = attempts;
         if (attempts <= 3 || attempts % 30 == 0)
         {
-            string hint = outcome.ErrorCode == 5 ? "（拒绝访问：ACE 可能启用了自我保护，无法改写该进程）" : "";
-            RuntimeDiagnostics.Report("SGuard 调优", "设置失败",
-                $"{processName}(PID {pid}) 设置失败，错误码 {outcome.ErrorCode}（优先级成功={outcome.PriorityApplied}，相关性成功={outcome.AffinityApplied}）{hint}");
+            string hint = outcome.ErrorCode == 5 ? "（拒绝访问：ACE 可能启用了自我保护，或助手未以管理员运行）" : "";
+            string detail = $"{processName}(PID {pid}) 设置失败，错误码 {outcome.ErrorCode}（优先级成功={outcome.PriorityApplied}，相关性成功={outcome.AffinityApplied}）{hint}";
+            SGuardTuneLog.Write($"{detail}；累计失败 {attempts} 次");
+            RuntimeDiagnostics.Report("SGuard 调优", "设置失败", detail);
         }
     }
 
@@ -212,25 +208,6 @@ public sealed class SGuardTuningService : ISGuardTuningService
             catch (Exception error) when (error is InvalidOperationException or Win32Exception or NotSupportedException) { }
         }
         return [.. result];
-    }
-
-    private static bool IsAnyProcessRunning(string[] names)
-    {
-        foreach (string name in names)
-        {
-            Process[] processes;
-            try { processes = Process.GetProcessesByName(name); }
-            catch (Exception error) when (error is InvalidOperationException or Win32Exception or NotSupportedException) { continue; }
-            try
-            {
-                if (processes.Length > 0) return true;
-            }
-            finally
-            {
-                foreach (Process process in processes) process.Dispose();
-            }
-        }
-        return false;
     }
 
     private static string SafeProcessName(Process process)
@@ -333,14 +310,16 @@ public sealed class SGuardTuningService : ISGuardTuningService
         {
             if (!OpenProcessToken(GetCurrentProcess(), TokenAdjustPrivileges | TokenQuery, out token))
             {
-                RuntimeDiagnostics.Report("SGuard 调优", "权限提示",
-                    $"无法打开当前进程令牌（错误码 {Marshal.GetLastWin32Error()}），{name} 未启用。");
+                string message = $"无法打开当前进程令牌（错误码 {Marshal.GetLastWin32Error()}），{name} 未启用。";
+                SGuardTuneLog.Write(message);
+                RuntimeDiagnostics.Report("SGuard 调优", "权限提示", message);
                 return;
             }
             if (!LookupPrivilegeValue(null, name, out Luid luid))
             {
-                RuntimeDiagnostics.Report("SGuard 调优", "权限提示",
-                    $"未找到特权 {name}（错误码 {Marshal.GetLastWin32Error()}）。");
+                string message = $"未找到特权 {name}（错误码 {Marshal.GetLastWin32Error()}）。";
+                SGuardTuneLog.Write(message);
+                RuntimeDiagnostics.Report("SGuard 调优", "权限提示", message);
                 return;
             }
             var privileges = new TokenPrivileges
@@ -350,12 +329,19 @@ public sealed class SGuardTuningService : ISGuardTuningService
             };
             if (!AdjustTokenPrivileges(token, false, ref privileges, (uint)Marshal.SizeOf<TokenPrivileges>(), IntPtr.Zero, IntPtr.Zero))
             {
-                RuntimeDiagnostics.Report("SGuard 调优", "权限提示",
-                    $"启用 {name} 失败（错误码 {Marshal.GetLastWin32Error()}）。");
+                string message = $"启用 {name} 失败（错误码 {Marshal.GetLastWin32Error()}）。";
+                SGuardTuneLog.Write(message);
+                RuntimeDiagnostics.Report("SGuard 调优", "权限提示", message);
             }
             else if (Marshal.GetLastWin32Error() == ErrorNotAllAssigned)
             {
-                RuntimeDiagnostics.Report("SGuard 调优", "权限提示", $"当前令牌不包含 {name}。");
+                string message = $"当前令牌不包含 {name}。";
+                SGuardTuneLog.Write(message);
+                RuntimeDiagnostics.Report("SGuard 调优", "权限提示", message);
+            }
+            else
+            {
+                SGuardTuneLog.Write($"已启用特权 {name}。");
             }
         }
         finally
@@ -424,4 +410,41 @@ public sealed class SGuardTuningService : ISGuardTuningService
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool AdjustTokenPrivileges(IntPtr token, [MarshalAs(UnmanagedType.Bool)] bool disableAllPrivileges,
         ref TokenPrivileges newState, uint bufferLength, IntPtr previousState, IntPtr returnLength);
+}
+
+/// <summary>
+/// SGuard 调优的独立日志：不受“运行诊断”开关影响，始终写入
+/// %LOCALAPPDATA%\LOL-GameAssistant\sguard-tune.log，便于排查未生效的原因（如拒绝访问错误码 5）。
+/// </summary>
+internal static class SGuardTuneLog
+{
+    private const long MaxBytes = 1024 * 1024;
+    private static readonly object Gate = new();
+    private static readonly string LogPath = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "LOL-GameAssistant", "sguard-tune.log");
+
+    public static void Write(string message)
+    {
+        try
+        {
+            lock (Gate)
+            {
+                string? directory = Path.GetDirectoryName(LogPath);
+                if (!string.IsNullOrEmpty(directory)) Directory.CreateDirectory(directory);
+                if (File.Exists(LogPath) && new FileInfo(LogPath).Length > MaxBytes)
+                    File.Move(LogPath, LogPath + ".old", overwrite: true);
+                File.AppendAllText(LogPath,
+                    $"[{DateTimeOffset.Now:yyyy-MM-dd HH:mm:ss.fff}] {message}{Environment.NewLine}",
+                    new UTF8Encoding(false));
+            }
+        }
+        catch
+        {
+            // 日志写入失败不能影响调优主流程。
+        }
+    }
+
+    public static void WriteException(Exception error) =>
+        Write($"异常 {error.GetType().Name}：{error.Message}{Environment.NewLine}{error.StackTrace}");
 }
